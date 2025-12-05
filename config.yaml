@@ -1,0 +1,9 @@
+# zhihu URL
+url: 
+
+# 输出目录
+output_dir: ./output
+
+# 模式: answer | comments | all
+mode: all
+
