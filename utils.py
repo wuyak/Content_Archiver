@@ -125,6 +125,21 @@ class HtmlConverter:
         name = node.name.lower()
         if name == "img":
             return self._render_img(node)
+        # 数学公式处理：知乎使用 data-formula 存储 LaTeX
+        if node.get("data-formula"):
+            latex = node.get("data-formula")
+            # 判断是否为块级公式（通常独占一行或较长）
+            parent = node.parent
+            is_block = (parent and parent.name == "p" and
+                       len(list(parent.children)) == 1)
+            if is_block:
+                return f"\n\n$$\n{latex}\n$$\n\n"
+            return f"${latex}$"
+        # ztext-math 类但没有 data-formula 的备用处理
+        if "ztext-math" in node.get("class", []):
+            inner = node.get_text(strip=True)
+            if inner:
+                return f"${inner}$"
         inner = "".join(self._render(c) for c in node.children).strip()
         if name in ("strong", "b"):
             return f"**{inner}**" if inner else ""
