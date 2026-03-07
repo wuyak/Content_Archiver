@@ -1,57 +1,103 @@
-# Zhihu Answer Archiver
+# Zhihu Archive MCP
 
-Export Zhihu answers and comments to structured Markdown.
+本项目提供一个本地 MCP 服务 `zhihu-archive`，用于抓取知乎回答、专栏和评论，并把结果保存到本地文件，方便 Codex 或其他 LLM 继续读取。
 
-## Features
+## 支持
 
-- **Login once, use persistently** - Login state saved locally
-- **Full content export** - Text, metadata, images
-- **Hierarchical comments** - Preserves parent-child relationships
-- **Dual-sort optimization** - Outputs both "default" and "latest" sorting, fetches child comments only once
+- 回答：`https://www.zhihu.com/question/.../answer/...`
+- 专栏：`https://zhuanlan.zhihu.com/p/...`
+- 正文、评论、图片下载
 
-## Install
+## MCP 工具
+
+登录模块：
+
+- `zhihu_archive_login_status`
+- `zhihu_archive_login`
+- `zhihu_archive_ensure_login`
+
+抓取模块：
+
+- `zhihu_archive_validate_url`
+- `zhihu_archive_get_answer`
+- `zhihu_archive_get_comments`
+- `zhihu_archive_run`
+
+## 推荐调用顺序
+
+1. `zhihu_archive_ensure_login`
+2. `zhihu_archive_run`
+3. 先读 `manifest.json`
+4. 再按需读 `answer.json`、评论 JSON、Markdown
+
+## 安装
 
 ```bash
-pip install playwright playwright-stealth pyyaml beautifulsoup4 lxml
-playwright install chromium
+uv python install 3.11
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python -e .
+.venv/bin/python -m playwright install chromium
 ```
 
-## Usage
+## 启动
 
 ```bash
-# 1. Login (browser opens, scan QR or enter password)
-python login.py
-
-# 2. Edit config.yaml (set target URL)
-
-# 3. Run
-python run.py
+.venv/bin/zhihu-archive-mcp
 ```
 
-## Config (config.yaml)
+## 接到 Codex
 
-```yaml
-url: https://www.zhihu.com/question/xxx/answer/yyy
-output_dir: ./output
-mode: all           # answer | comments | all
+```bash
+codex mcp add zhihu-archive --env PYTHONUNBUFFERED=1 -- /ABSOLUTE/PATH/TO/Content_Archiver/.venv/bin/zhihu-archive-mcp
 ```
 
-## Output
+## 接到 MCP Router
 
+```bash
+.venv/bin/python scripts/install_mcp_router.py
 ```
+
+如果你走统一入口，就让 Codex 只连 `mcp-router`。
+
+## 登录态
+
+登录状态保存在：
+
+```bash
+/Users/gearup/Documents/Content_Archiver/.browser_data
+```
+
+登录一次后，后面一般可以直接复用。
+
+## 输出
+
+默认输出到项目里的 `output/` 目录。
+
+典型结果：
+
+```text
 output/
-└── Author_Title/
+└── 作者_标题/
     ├── answer.md
-    ├── default_comment.md
-    ├── latest_comment.md
+    ├── answer.json
+    ├── default_comment.json
+    ├── latest_comment.json
+    ├── manifest.json
     └── images/
 ```
 
-## Disclaimer
+建议先读 `manifest.json`。
 
-**For personal study and research only.**
+## 旧脚本入口
 
-- No commercial use
-- No bulk collection
-- Users bear all legal responsibility
-- Author assumes no liability for misuse
+如果还要手动跑脚本：
+
+```bash
+.venv/bin/python run.py
+```
+
+## 说明
+
+- 这是本地工具，不是云服务
+- 默认先落盘，再把文件路径回给上层
+- 适合 Codex、MCP Router、其他支持 MCP 的客户端

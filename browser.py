@@ -12,7 +12,13 @@ from typing import Optional
 from pathlib import Path
 
 from playwright.async_api import async_playwright, Page, BrowserContext, Playwright
-from playwright_stealth import Stealth
+
+from console import console_print
+
+try:
+    from playwright_stealth import Stealth
+except ImportError:
+    Stealth = None
 
 
 DATA_DIR = Path(__file__).parent / ".browser_data"
@@ -41,7 +47,7 @@ class BrowserManager:
 
     async def __aenter__(self):
         DATA_DIR.mkdir(exist_ok=True)
-        print(f"启动浏览器... (数据目录: {DATA_DIR})")
+        console_print(f"启动浏览器... (数据目录: {DATA_DIR})")
 
         self._playwright = await async_playwright().start()
 
@@ -63,17 +69,18 @@ class BrowserManager:
         )
         self.page = self._context.pages[0] if self._context.pages else await self._context.new_page()
 
-        stealth = Stealth(
-            navigator_webdriver=True,
-            navigator_plugins=True,
-            navigator_permissions=True,
-            webgl_vendor=True,
-            chrome_app=True,
-            chrome_csi=True,
-            chrome_load_times=True,
-            chrome_runtime=True,
-        )
-        await stealth.apply_stealth_async(self._context)
+        if Stealth is not None:
+            stealth = Stealth(
+                navigator_webdriver=True,
+                navigator_plugins=True,
+                navigator_permissions=True,
+                webgl_vendor=True,
+                chrome_app=True,
+                chrome_csi=True,
+                chrome_load_times=True,
+                chrome_runtime=True,
+            )
+            await stealth.apply_stealth_async(self._context)
 
         return self
 
@@ -82,7 +89,7 @@ class BrowserManager:
             await self._context.close()
         if self._playwright:
             await self._playwright.stop()
-        print("浏览器已关闭")
+        console_print("浏览器已关闭")
 
     async def _rate_limit(self):
         wait = self.delay + random.uniform(0, self.jitter)
@@ -102,11 +109,11 @@ class BrowserManager:
         error = result.get("error", {})
         if isinstance(error, dict) and error.get("code") == 40362:
             if retry < self.max_retry:
-                print(f"  [风控] 等待 {self.backoff}s 后重试 ({retry + 1}/{self.max_retry})")
+                console_print(f"  [风控] 等待 {self.backoff}s 后重试 ({retry + 1}/{self.max_retry})")
                 await asyncio.sleep(self.backoff)
                 return await self.fetch_api(url, retry + 1)
             else:
-                print(f"  [风控] 达到最大重试次数")
+                console_print("  [风控] 达到最大重试次数")
                 return {"error": error, "data": []}
 
         return result

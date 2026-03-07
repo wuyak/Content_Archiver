@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zhihu-archive"
+version = "0.1.0"
+description = "Local MCP server for exporting Zhihu answers and comments."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "beautifulsoup4>=4.14,<5",
+  "lxml>=6,<7",
+  "mcp[cli]>=1.26,<2",
+  "playwright>=1.58,<2",
+  "playwright-stealth>=2.0,<3",
+  "pyyaml>=6,<7",
+]
+
+[project.scripts]
+zhihu-archive-mcp = "mcp_server.server:main"
+
+[tool.setuptools]
+packages = ["mcp_server", "services"]
+py-modules = ["answer", "browser", "comment", "console", "login", "models", "run", "utils"]
