@@ -38,9 +38,9 @@
 
 目前处理逻辑：
 
-- `zhihu_archive_probe`：几秒内判断目标页是否被拦，别傻等。
+- `zhihu_archive_probe`：几秒内判断目标页是否被拦；命中验证会直接返回 `status=blocked`。
 - `zhihu_archive_run`：默认先 probe；如果被拦且 `takeover_on_blocked=true`，会打开普通浏览器等你手动完成验证，然后自动重试一次。
-- 如果还是返回 `status=blocked`，说明这次验证没过掉/超时了，直接再跑一遍即可。
+- 如果还是返回 `status=blocked`，一般是验证没完成或等待超时了，重新跑一次即可。
 
 ## 安装
 
