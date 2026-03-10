@@ -19,6 +19,7 @@
 抓取模块：
 
 - `zhihu_archive_validate_url`
+- `zhihu_archive_probe`
 - `zhihu_archive_get_answer`
 - `zhihu_archive_get_comments`
 - `zhihu_archive_run`
@@ -26,9 +27,20 @@
 ## 推荐调用顺序
 
 1. `zhihu_archive_ensure_login`
-2. `zhihu_archive_run`
+2. （可选）`zhihu_archive_probe`
+3. `zhihu_archive_run`
 3. 先读 `manifest.json`
 4. 再按需读 `answer.json`、评论 JSON、Markdown
+
+## 验证墙 / 人工接管
+
+已登录也可能撞上知乎安全验证（常见会跳到 `account/unhuman` 之类的页面）。
+
+目前处理逻辑：
+
+- `zhihu_archive_probe`：几秒内判断目标页是否被拦，别傻等。
+- `zhihu_archive_run`：默认先 probe；如果被拦且 `takeover_on_blocked=true`，会打开普通浏览器等你手动完成验证，然后自动重试一次。
+- 如果还是返回 `status=blocked`，说明这次验证没过掉/超时了，直接再跑一遍即可。
 
 ## 安装
 

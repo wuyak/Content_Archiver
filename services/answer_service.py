@@ -35,4 +35,8 @@ async def get_answer_bundle(page, url: str, include_markdown: bool = False, incl
         "content_md": data.get("content_md", ""),
         "markdown": markdown,
         "images": images,
+        "page_url": data.get("page_url", ""),
+        "requested_url": data.get("requested_url", url),
+        "blocked": bool(data.get("blocked", False)),
+        "block_reason": data.get("block_reason", ""),
     }

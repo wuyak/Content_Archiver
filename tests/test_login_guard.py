@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 
 import unittest
+from typing import Optional
 
 from login import is_logged_in
 
 
 class _Counter:
-    def __init__(self, value=0, error: Exception | None = None):
+    def __init__(self, value=0, error: Optional[Exception] = None):
         self.value = value
         self.error = error
 
@@ -24,10 +25,10 @@ class _FakePage:
         closed: bool = False,
         password_count: int = 0,
         login_button_count: int = 0,
-        api_result: dict | None = None,
-        placeholder_error: Exception | None = None,
-        role_error: Exception | None = None,
-        evaluate_error: Exception | None = None,
+        api_result: Optional[dict] = None,
+        placeholder_error: Optional[Exception] = None,
+        role_error: Optional[Exception] = None,
+        evaluate_error: Optional[Exception] = None,
     ):
         self.url = url
         self._closed = closed
@@ -67,6 +68,10 @@ class LoginGuardTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_valid_api_means_logged_in(self):
         page = _FakePage(api_result={"id": "user-1"})
+        self.assertTrue(await is_logged_in(page))
+
+    async def test_valid_api_beats_login_like_url(self):
+        page = _FakePage(url="https://www.zhihu.com/signin?next=%2F", api_result={"id": "user-1"})
         self.assertTrue(await is_logged_in(page))
 
 

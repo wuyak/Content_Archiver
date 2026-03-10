@@ -25,6 +25,7 @@ class BrowserManager:
     def __init__(
         self,
         headless: bool = False,
+        channel: str | None = None,
         delay: float = 0.15,
         jitter: float = 0.1,
         backoff: float = 30.0,
@@ -32,6 +33,7 @@ class BrowserManager:
         fetch_timeout_ms: int = 15000,
     ):
         self.headless = headless
+        self.channel = channel
         self.delay = delay
         self.jitter = jitter
         self.backoff = backoff
@@ -41,6 +43,7 @@ class BrowserManager:
         self._playwright: Optional[Playwright] = None
         self._context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
+        self.last_api_error: Optional[dict] = None
 
     async def __aenter__(self):
         DATA_DIR.mkdir(exist_ok=True)
@@ -48,10 +51,10 @@ class BrowserManager:
 
         self._playwright = await async_playwright().start()
 
-        self._context = await self._playwright.chromium.launch_persistent_context(
-            str(DATA_DIR),
-            headless=self.headless,
-        )
+        launch_kwargs = {"headless": self.headless}
+        if self.channel:
+            launch_kwargs["channel"] = self.channel
+        self._context = await self._playwright.chromium.launch_persistent_context(str(DATA_DIR), **launch_kwargs)
         self.page = self._context.pages[0] if self._context.pages else await self._context.new_page()
 
         return self
@@ -103,6 +106,8 @@ class BrowserManager:
         result = await self.page.evaluate(js_code)
 
         error = result.get("error", {})
+        if isinstance(error, dict) and error:
+            self.last_api_error = error
         if isinstance(error, dict) and error.get("code") == 40362:
             if retry < self.max_retry:
                 console_print(f"  [风控] 等待 {self.backoff}s 后重试 ({retry + 1}/{self.max_retry})")
@@ -112,4 +117,6 @@ class BrowserManager:
                 console_print("  [风控] 达到最大重试次数")
                 return {"error": error, "data": []}
 
+        if not error:
+            self.last_api_error = None
         return result

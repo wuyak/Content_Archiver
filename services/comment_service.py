@@ -36,6 +36,7 @@ async def get_comment_bundle(
     include_data: bool = False,
 ) -> Dict[str, Any]:
     default_comments, latest_comments, stats = await fetch_comments(browser, url)
+    api_error = getattr(browser, "last_api_error", None)
 
     default_markdown = None
     latest_markdown = None
@@ -48,6 +49,7 @@ async def get_comment_bundle(
     return {
         "order": order,
         "stats": stats,
+        "api_error": api_error,
         "default_comments": [comment_to_dict(comment) for comment in default_comments] if include_data else None,
         "latest_comments": [comment_to_dict(comment) for comment in latest_comments] if include_data else None,
         "default_markdown": default_markdown,

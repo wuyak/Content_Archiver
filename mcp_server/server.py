@@ -32,6 +32,7 @@ from services.session_service import (
     get_login_status,
 )
 from services.url_service import is_valid_zhihu_url
+from services.probe_service import probe_target
 
 from browser import BrowserManager
 from mcp_server.schemas import CodexSummary
@@ -125,6 +126,18 @@ def _build_export_summary(result: dict) -> CodexSummary:
     files = result.get("files", [])
     warnings = result.get("warnings", [])
     if not ok:
+        status = result.get("status") or "failed"
+        if status == "blocked":
+            return CodexSummary(
+                tool="zhihu_archive_run",
+                status="blocked",
+                headline=result.get("message") or "目标页触发了知乎安全验证",
+                needs_user_action=True,
+                next_action="在普通浏览器完成验证后重试（或开启人工接管模式）",
+                primary_output=result.get("manifest_path"),
+                output_files=files,
+                warnings=warnings + result.get("errors", []),
+            )
         return CodexSummary(
             tool="zhihu_archive_run",
             status="failed",
@@ -158,6 +171,40 @@ async def zhihu_archive_validate_url(url: str) -> dict:
         "valid": valid,
         "url": url,
         "message": "合法知乎链接" if valid else "不是合法的知乎链接",
+    }
+
+
+@mcp.tool()
+async def zhihu_archive_probe(
+    url: str,
+    headless: bool = False,
+    timeout_sec: float = 3.0,
+) -> dict:
+    """轻量探测：快速判断是否需要人工介入验证。"""
+    if not is_valid_zhihu_url(url):
+        return {
+            "ok": False,
+            "message": "非法知乎链接",
+            "errors": [f"Invalid Zhihu URL: {url}"],
+        }
+    result = await probe_target(url=url, headless=headless, timeout_sec=timeout_sec)
+    blocked = bool(result.get("blocked"))
+    status = "blocked" if blocked else "ready"
+    headline = "probe：目标页触发安全验证" if blocked else "probe：目标页可抓取"
+    next_action = "打开普通浏览器完成验证后重试" if blocked else "可继续调用 zhihu_archive_run"
+    return {
+        **result,
+        "status": status,
+        "codex_summary": CodexSummary(
+            tool="zhihu_archive_probe",
+            status=status,
+            headline=headline,
+            needs_user_action=blocked,
+            next_action=next_action,
+            warnings=([result.get("block_reason", "")] if blocked else []),
+        ).to_dict(),
+        "warnings": [],
+        "errors": [],
     }
 
 
@@ -329,6 +376,24 @@ async def zhihu_archive_get_comments(
         )
         result.pop("default_objects", None)
         result.pop("latest_objects", None)
+        api_error = result.get("api_error")
+        if isinstance(api_error, dict) and api_error.get("code") in {40362, 40352, 10003}:
+            return {
+                "ok": False,
+                "status": "blocked",
+                "message": "评论接口触发了风控/验证，建议先人工完成验证后再抓取",
+                "api_error": api_error,
+                "codex_summary": CodexSummary(
+                    tool="zhihu_archive_get_comments",
+                    status="blocked",
+                    headline="评论接口触发了风控/验证",
+                    needs_user_action=True,
+                    next_action="先在普通浏览器完成验证，再重新调用本工具",
+                    warnings=[api_error.get("message", "zhihu_comment_api_blocked")],
+                ).to_dict(),
+                "warnings": ["评论 API 返回异常，已快速返回，未继续等待超时"],
+                "errors": [f"api_error={api_error}"],
+            }
         return {
             "ok": True,
             **result,
@@ -353,6 +418,8 @@ async def zhihu_archive_run(
     output_dir: str = DEFAULT_OUTPUT_DIR,
     include_images: bool = True,
     headless: bool = False,
+    takeover_on_blocked: bool = True,
+    takeover_timeout_sec: int = 180,
     return_mode: Literal["summary", "preview", "inline"] = "summary",
     inline_preview_chars: int = 300,
 ) -> dict:
@@ -385,11 +452,23 @@ async def zhihu_archive_run(
         inline_preview_chars=inline_preview_chars,
         auto_login=False,
         login_entry_url=DEFAULT_LOGIN_ENTRY_URL,
+        probe_first=True,
+        takeover_on_blocked=takeover_on_blocked,
+        takeover_timeout_sec=takeover_timeout_sec,
     )
-    return {
-        **result,
-        "codex_summary": _build_export_summary(result).to_dict(),
-    }
+    if not result.get("ok") and result.get("status") == "blocked":
+        return {
+            **result,
+            "codex_summary": CodexSummary(
+                tool="zhihu_archive_run",
+                status="blocked",
+                headline="目标页触发了知乎安全验证",
+                needs_user_action=True,
+                next_action="在普通浏览器完成验证后重试（或开启人工接管模式）",
+                warnings=result.get("warnings", []) + result.get("errors", []),
+            ).to_dict(),
+        }
+    return {**result, "codex_summary": _build_export_summary(result).to_dict()}
 
 
 def main() -> None:

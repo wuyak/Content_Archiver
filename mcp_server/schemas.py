@@ -35,6 +35,7 @@ class LoginStatusResult:
     entry_url: str
     message: str
     codex_summary: Dict[str, Any]
+    login_performed: bool = False
     warnings: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
 
