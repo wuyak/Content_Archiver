@@ -76,7 +76,7 @@ codex mcp add zhihu-archive --env PYTHONUNBUFFERED=1 -- /ABSOLUTE/PATH/TO/Conten
 登录状态保存在：
 
 ```bash
-/Users/gearup/Documents/Content_Archiver/.browser_data
+./.browser_data
 ```
 
 登录一次后，后面一般可以直接复用。
