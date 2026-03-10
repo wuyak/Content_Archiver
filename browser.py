@@ -15,11 +15,6 @@ from playwright.async_api import async_playwright, Page, BrowserContext, Playwri
 
 from console import console_print
 
-try:
-    from playwright_stealth import Stealth
-except ImportError:
-    Stealth = None
-
 
 DATA_DIR = Path(__file__).parent / ".browser_data"
 
@@ -34,12 +29,14 @@ class BrowserManager:
         jitter: float = 0.1,
         backoff: float = 30.0,
         max_retry: int = 3,
+        fetch_timeout_ms: int = 15000,
     ):
         self.headless = headless
         self.delay = delay
         self.jitter = jitter
         self.backoff = backoff
         self.max_retry = max_retry
+        self.fetch_timeout_ms = fetch_timeout_ms
 
         self._playwright: Optional[Playwright] = None
         self._context: Optional[BrowserContext] = None
@@ -51,36 +48,11 @@ class BrowserManager:
 
         self._playwright = await async_playwright().start()
 
-        args = [
-            "--disable-blink-features=AutomationControlled",
-            "--disable-dev-shm-usage",
-            "--no-sandbox",
-            "--disable-infobars",
-            "--disable-background-timer-throttling",
-            "--disable-popup-blocking",
-            "--disable-backgrounding-occluded-windows",
-        ]
-
         self._context = await self._playwright.chromium.launch_persistent_context(
             str(DATA_DIR),
             headless=self.headless,
-            args=args,
-            ignore_default_args=["--enable-automation"],
         )
         self.page = self._context.pages[0] if self._context.pages else await self._context.new_page()
-
-        if Stealth is not None:
-            stealth = Stealth(
-                navigator_webdriver=True,
-                navigator_plugins=True,
-                navigator_permissions=True,
-                webgl_vendor=True,
-                chrome_app=True,
-                chrome_csi=True,
-                chrome_load_times=True,
-                chrome_runtime=True,
-            )
-            await stealth.apply_stealth_async(self._context)
 
         return self
 
@@ -100,9 +72,33 @@ class BrowserManager:
         await self._rate_limit()
 
         js_code = f"""
-        () => fetch('{url}', {{ credentials: 'include' }})
-            .then(r => r.ok ? r.json() : r.json().then(j => ({{ ...j, _http_status: r.status }})))
-            .catch(e => ({{ error: {{ message: e.message }}, data: [] }}))
+        async () => {{
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), {self.fetch_timeout_ms});
+            try {{
+                const response = await fetch('{url}', {{
+                    credentials: 'include',
+                    signal: controller.signal,
+                }});
+                const text = await response.text();
+                let json = {{}};
+                try {{
+                    json = JSON.parse(text || '{{}}');
+                }} catch (_) {{
+                    json = {{}};
+                }}
+                return response.ok ? json : {{ ...json, _http_status: response.status }};
+            }} catch (e) {{
+                return {{
+                    error: {{
+                        message: e.name === 'AbortError' ? 'fetch_timeout' : e.message
+                    }},
+                    data: []
+                }};
+            }} finally {{
+                clearTimeout(timer);
+            }}
+        }}
         """
         result = await self.page.evaluate(js_code)
 

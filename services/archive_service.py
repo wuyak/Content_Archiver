@@ -13,7 +13,7 @@ from browser import BrowserManager
 from comment import generate_markdown
 from services.answer_service import get_answer_bundle
 from services.comment_service import get_comment_bundle
-from services.session_service import ensure_login_ready
+from services.session_service import DEFAULT_LOGIN_ENTRY_URL, ensure_login_ready, get_login_status
 from services.storage_service import (
     build_artifact,
     build_manifest,
@@ -36,6 +36,14 @@ def _answer_excerpt(text: str, limit: int) -> str:
     return text[:limit].strip()
 
 
+def _answer_is_blocked(answer_bundle: Optional[Dict[str, Any]]) -> bool:
+    if not answer_bundle:
+        return False
+    if answer_bundle.get("blocked"):
+        return True
+    return not answer_bundle.get("title") and not answer_bundle.get("content_md") and bool(answer_bundle.get("page_url"))
+
+
 async def run_archive(
     *,
     url: str,
@@ -46,6 +54,8 @@ async def run_archive(
     headless: bool = False,
     return_mode: str = "summary",
     inline_preview_chars: int = 300,
+    auto_login: bool = True,
+    login_entry_url: str = DEFAULT_LOGIN_ENTRY_URL,
 ) -> dict[str, Any]:
     parsed = parse_zhihu_url(url)
     if not parsed:
@@ -93,7 +103,18 @@ async def run_archive(
     answer_result = None
     image_stats = {"downloaded": 0, "total": 0, "files": []}
 
-    await ensure_login_ready(entry_url=url, headless=headless)
+    if auto_login:
+        await ensure_login_ready(entry_url=login_entry_url, headless=headless)
+    else:
+        login_status = await get_login_status(entry_url=login_entry_url, headless=headless)
+        if not login_status.get("logged_in"):
+            return {
+                "ok": False,
+                "status": "needs_login",
+                "message": "当前知乎登录态不可用，请先单独完成登录，再执行抓取",
+                "warnings": [login_status.get("message", "Login required")],
+                "errors": [],
+            }
 
     async with BrowserManager(headless=headless) as browser:
         answer_bundle = await get_answer_bundle(
@@ -102,6 +123,31 @@ async def run_archive(
             include_markdown=False,
             include_images=include_images and mode in ("answer", "all"),
         )
+
+        if _answer_is_blocked(answer_bundle):
+            blocked_url = answer_bundle.get("page_url", "")
+            block_reason = answer_bundle.get("block_reason", "zhihu_access_blocked")
+            message = "知乎返回了安全验证或登录拦截页，当前无法直接抓取正文"
+            warnings.append(message)
+            return {
+                "ok": False,
+                "status": "blocked",
+                "target": parsed,
+                "title": "",
+                "author": answer_bundle.get("author", ""),
+                "output_dir": None,
+                "folder_name": None,
+                "manifest_path": None,
+                "primary_output": None,
+                "artifacts": [],
+                "files": [],
+                "stats": {
+                    "total_seconds": round(time.time() - started_at, 2),
+                },
+                "message": message,
+                "warnings": warnings,
+                "errors": [f"blocked_url={blocked_url}", f"block_reason={block_reason}"],
+            }
 
         resolved_output_dir, folder_name = build_output_dir(
             output_dir,

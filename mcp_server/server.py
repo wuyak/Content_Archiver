@@ -24,11 +24,17 @@ except ModuleNotFoundError as exc:
 from services.archive_service import run_archive
 from services.answer_service import get_answer_bundle
 from services.comment_service import get_comment_bundle
-from services.session_service import ensure_login_ready, ensure_login_session, get_login_status
+from services.archive_service import _answer_is_blocked
+from services.session_service import (
+    DEFAULT_LOGIN_ENTRY_URL,
+    ensure_login_ready,
+    ensure_login_session,
+    get_login_status,
+)
 from services.url_service import is_valid_zhihu_url
 
 from browser import BrowserManager
-from mcp_server.schemas import CodexSummary, ExportResult, LoginStatusResult
+from mcp_server.schemas import CodexSummary
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +53,70 @@ def _build_login_summary(tool: str, logged_in: bool, message: str, login_dir: st
         next_action="可以直接调用 zhihu_archive_run" if logged_in else "调用 zhihu_archive_login 完成登录",
         output_dir=login_dir,
         warnings=[] if logged_in else [message],
+    )
+
+
+def _build_login_result_payload(
+    *,
+    ok: bool,
+    logged_in: bool,
+    login_dir: str,
+    entry_url: str,
+    message: str,
+    tool: str,
+    status: str | None = None,
+    headline: str | None = None,
+    needs_user_action: bool | None = None,
+    next_action: str | None = None,
+    login_performed: bool = False,
+    warnings: list[str] | None = None,
+    errors: list[str] | None = None,
+) -> dict:
+    effective_status = status or ("ready" if logged_in else "needs_login")
+    effective_headline = headline or ("知乎登录态可用" if logged_in else "需要先完成知乎登录")
+    effective_needs_user_action = needs_user_action if needs_user_action is not None else (not logged_in)
+    effective_next_action = next_action or (
+        "可以直接调用 zhihu_archive_run" if logged_in else "调用 zhihu_archive_login 完成登录"
+    )
+    payload_warnings = warnings if warnings is not None else ([] if logged_in else [message])
+    payload_errors = errors or []
+    return {
+        "ok": ok,
+        "logged_in": logged_in,
+        "login_dir": login_dir,
+        "entry_url": entry_url,
+        "message": message,
+        "login_performed": login_performed,
+        "codex_summary": CodexSummary(
+            tool=tool,
+            status=effective_status,
+            headline=effective_headline,
+            needs_user_action=effective_needs_user_action,
+            next_action=effective_next_action,
+            output_dir=login_dir,
+            output_files=[],
+            warnings=payload_warnings,
+        ).to_dict(),
+        "warnings": payload_warnings,
+        "errors": payload_errors,
+    }
+
+
+async def _require_logged_in(tool: str, headless: bool) -> dict | None:
+    status = await get_login_status(entry_url=DEFAULT_LOGIN_ENTRY_URL, headless=headless)
+    if status.get("logged_in"):
+        return None
+    return _build_login_result_payload(
+        ok=False,
+        logged_in=False,
+        login_dir=status["login_dir"],
+        entry_url=status["entry_url"],
+        message="当前知乎登录态不可用，请先单独完成登录，再执行抓取",
+        tool=tool,
+        status="needs_login",
+        headline="需要先完成知乎登录",
+        needs_user_action=True,
+        next_action="先调用 zhihu_archive_login 或 zhihu_archive_ensure_login",
     )
 
 
@@ -93,27 +163,24 @@ async def zhihu_archive_validate_url(url: str) -> dict:
 
 @mcp.tool()
 async def zhihu_archive_login_status(
-    entry_url: str = "https://www.zhihu.com",
+    entry_url: str = DEFAULT_LOGIN_ENTRY_URL,
     headless: bool = False,
 ) -> dict:
     """检查当前本地登录态是否可用。"""
     result = await get_login_status(entry_url=entry_url, headless=headless)
-    return LoginStatusResult(
-        **result,
-        codex_summary=_build_login_summary(
-            tool="zhihu_archive_login_status",
-            logged_in=result["logged_in"],
-            message=result["message"],
-            login_dir=result["login_dir"],
-        ).to_dict(),
-        warnings=[],
-        errors=[],
-    ).to_dict()
+    return _build_login_result_payload(
+        ok=result["ok"],
+        logged_in=result["logged_in"],
+        login_dir=result["login_dir"],
+        entry_url=result["entry_url"],
+        message=result["message"],
+        tool="zhihu_archive_login_status",
+    )
 
 
 @mcp.tool()
 async def zhihu_archive_login(
-    entry_url: str = "https://www.zhihu.com",
+    entry_url: str = DEFAULT_LOGIN_ENTRY_URL,
     timeout_sec: int = 120,
     headless: bool = False,
 ) -> dict:
@@ -123,26 +190,25 @@ async def zhihu_archive_login(
         timeout_sec=timeout_sec,
         headless=headless,
     )
-    return LoginStatusResult(
-        **result,
-        codex_summary=CodexSummary(
-            tool="zhihu_archive_login",
-            status="ready",
-            headline="知乎登录完成",
-            needs_user_action=False,
-            next_action="可以直接调用 zhihu_archive_run",
-            output_dir=result["login_dir"],
-            output_files=[],
-            warnings=[],
-        ).to_dict(),
+    return _build_login_result_payload(
+        ok=result["ok"],
+        logged_in=result["logged_in"],
+        login_dir=result["login_dir"],
+        entry_url=result["entry_url"],
+        message=result["message"],
+        tool="zhihu_archive_login",
+        status="ready",
+        headline="知乎登录完成",
+        needs_user_action=False,
+        next_action="可以直接调用 zhihu_archive_run",
+        login_performed=result.get("login_performed", False),
         warnings=[],
-        errors=[],
-    ).to_dict()
+    )
 
 
 @mcp.tool()
 async def zhihu_archive_ensure_login(
-    entry_url: str = "https://www.zhihu.com",
+    entry_url: str = DEFAULT_LOGIN_ENTRY_URL,
     timeout_sec: int = 120,
     headless: bool = False,
 ) -> dict:
@@ -158,25 +224,20 @@ async def zhihu_archive_ensure_login(
     headline = "知乎登录态已就绪" if logged_in else "知乎登录态未就绪"
     next_action = "可以直接调用 zhihu_archive_run" if logged_in else "继续完成知乎登录"
     warnings = [] if logged_in else [message]
-    return LoginStatusResult(
+    return _build_login_result_payload(
         ok=result.get("ok", True),
         logged_in=logged_in,
         login_dir=result["login_dir"],
         entry_url=result["entry_url"],
         message=message,
-        codex_summary=CodexSummary(
-            tool="zhihu_archive_ensure_login",
-            status="ready" if logged_in else "needs_login",
-            headline=headline,
-            needs_user_action=not logged_in,
-            next_action=next_action,
-            output_dir=result["login_dir"],
-            output_files=[],
-            warnings=(["本次已新完成一次登录"] if login_performed and logged_in else warnings),
-        ).to_dict(),
+        tool="zhihu_archive_ensure_login",
+        status="ready" if logged_in else "needs_login",
+        headline=headline,
+        needs_user_action=not logged_in,
+        next_action=next_action,
+        login_performed=login_performed,
         warnings=(["本次已新完成一次登录"] if login_performed and logged_in else warnings),
-        errors=[],
-    ).to_dict()
+    )
 
 
 @mcp.tool()
@@ -194,7 +255,9 @@ async def zhihu_archive_get_answer(
             "errors": [f"Invalid Zhihu URL: {url}"],
         }
 
-    await ensure_login_ready(entry_url=url, headless=headless)
+    login_required = await _require_logged_in("zhihu_archive_get_answer", headless=headless)
+    if login_required:
+        return login_required
 
     async with BrowserManager(headless=headless) as browser:
         result = await get_answer_bundle(
@@ -203,6 +266,23 @@ async def zhihu_archive_get_answer(
             include_markdown=include_markdown,
             include_images=include_images,
         )
+        if _answer_is_blocked(result):
+            return {
+                "ok": False,
+                **result,
+                "status": "blocked",
+                "message": "知乎返回了安全验证或拦截页，当前自动抓取已停止",
+                "codex_summary": CodexSummary(
+                    tool="zhihu_archive_get_answer",
+                    status="blocked",
+                    headline="目标页触发了知乎安全验证",
+                    needs_user_action=True,
+                    next_action="先在普通浏览器里完成验证，再重新调用本工具",
+                    warnings=[result.get("block_reason", "zhihu_access_blocked")],
+                ).to_dict(),
+                "warnings": ["目标页已触发安全验证，已快速返回，未继续等待超时"],
+                "errors": [f"block_reason={result.get('block_reason', '')}", f"page_url={result.get('page_url', '')}"],
+            }
         return {
             "ok": True,
             **result,
@@ -235,7 +315,9 @@ async def zhihu_archive_get_comments(
             "errors": [f"Invalid Zhihu URL: {url}"],
         }
 
-    await ensure_login_ready(entry_url=url, headless=headless)
+    login_required = await _require_logged_in("zhihu_archive_get_comments", headless=headless)
+    if login_required:
+        return login_required
 
     async with BrowserManager(headless=headless) as browser:
         result = await get_comment_bundle(
@@ -275,6 +357,23 @@ async def zhihu_archive_run(
     inline_preview_chars: int = 300,
 ) -> dict:
     """主入口：全量归档知乎回答/专栏与评论，输出 md/json/manifest 文件，返回文件路径供 Codex 继续读取。"""
+    login_required = await _require_logged_in("zhihu_archive_run", headless=headless)
+    if login_required:
+        return {
+            "ok": False,
+            "status": "needs_login",
+            "message": login_required["message"],
+            "warnings": login_required["warnings"],
+            "errors": login_required["errors"],
+            "codex_summary": CodexSummary(
+                tool="zhihu_archive_run",
+                status="needs_login",
+                headline="需要先完成知乎登录",
+                needs_user_action=True,
+                next_action="先调用 zhihu_archive_login 或 zhihu_archive_ensure_login",
+                warnings=login_required["warnings"],
+            ).to_dict(),
+        }
     result = await run_archive(
         url=url,
         mode=mode,
@@ -284,11 +383,13 @@ async def zhihu_archive_run(
         headless=headless,
         return_mode=return_mode,
         inline_preview_chars=inline_preview_chars,
+        auto_login=False,
+        login_entry_url=DEFAULT_LOGIN_ENTRY_URL,
     )
-    return ExportResult(
+    return {
         **result,
-        codex_summary=_build_export_summary(result).to_dict(),
-    ).to_dict()
+        "codex_summary": _build_export_summary(result).to_dict(),
+    }
 
 
 def main() -> None:

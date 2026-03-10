@@ -10,8 +10,10 @@ import asyncio
 from browser import BrowserManager, DATA_DIR
 from login import is_logged_in, wait_for_manual_login
 
+DEFAULT_LOGIN_ENTRY_URL = "https://www.zhihu.com"
 
-async def get_login_status(entry_url: str = "https://www.zhihu.com", headless: bool = False) -> dict:
+
+async def get_login_status(entry_url: str = DEFAULT_LOGIN_ENTRY_URL, headless: bool = False) -> dict:
     async with BrowserManager(headless=headless) as browser:
         await browser.page.goto(entry_url, wait_until="domcontentloaded", timeout=60000)
         await asyncio.sleep(2)
@@ -26,7 +28,7 @@ async def get_login_status(entry_url: str = "https://www.zhihu.com", headless: b
 
 
 async def ensure_login_session(
-    entry_url: str = "https://www.zhihu.com",
+    entry_url: str = DEFAULT_LOGIN_ENTRY_URL,
     timeout_sec: int = 120,
     headless: bool = False,
 ) -> dict:
@@ -50,7 +52,7 @@ async def ensure_login_session(
 
 
 async def ensure_login_ready(
-    entry_url: str = "https://www.zhihu.com",
+    entry_url: str = DEFAULT_LOGIN_ENTRY_URL,
     timeout_sec: int = 120,
     headless: bool = False,
 ) -> dict:

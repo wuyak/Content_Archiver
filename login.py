@@ -22,43 +22,55 @@ async def is_logged_in(page) -> bool:
     except Exception:
         return False
 
-    # 1. URL 检测
+    # 1. 优先用账号接口判断，这比页面元素更稳
+    api_logged_in = False
+    try:
+        result = await page.evaluate("""
+            () => fetch('https://www.zhihu.com/api/v4/me', { credentials: 'include' })
+                .then(async (r) => {
+                    const text = await r.text();
+                    let data = {};
+                    try {
+                        data = JSON.parse(text || '{}');
+                    } catch (_) {
+                        data = {};
+                    }
+                    return { ok: r.ok, status: r.status, data };
+                }).catch(() => ({ ok: false, status: -1, data: {} }))
+        """)
+        if isinstance(result, dict):
+            data = result.get("data")
+            if isinstance(data, dict) and data.get("id"):
+                api_logged_in = True
+            if result.get("id"):
+                api_logged_in = True
+    except Exception:
+        pass
+
+    # 2. URL 检测
     try:
         current_url = page.url or ""
     except Exception:
         return False
 
-    if "signin" in current_url or "login" in current_url:
+    if ("signin" in current_url or "login" in current_url or "/account/unhuman" in current_url) and not api_logged_in:
         return False
 
-    # 2. 登录弹窗检测
+    # 3. 登录弹窗检测
     try:
         if await page.get_by_placeholder("密码").count() > 0:
             return False
     except Exception:
-        return False
+        pass
 
-    # 3. 登录按钮检测
+    # 4. 登录按钮检测
     try:
         if await page.get_by_role("button", name="登录/注册").count() > 0:
             return False
     except Exception:
-        return False
+        pass
 
-    # 4. API 检测
-    try:
-        result = await page.evaluate("""
-            () => fetch('https://www.zhihu.com/api/v4/me', { credentials: 'include' })
-                .then(r => r.json()).catch(() => ({}))
-        """)
-        if not isinstance(result, dict):
-            return False
-        if result.get("error") or not result.get("id"):
-            return False
-    except Exception:
-        return False
-
-    return True
+    return api_logged_in
 
 
 async def wait_for_manual_login(page, timeout: int = 120):
