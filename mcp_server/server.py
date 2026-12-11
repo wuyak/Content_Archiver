@@ -33,6 +33,7 @@ from services.session_service import (
 )
 from services.url_service import is_valid_zhihu_url
 from services.probe_service import probe_target
+from services.probe_service import takeover_verify_target
 
 from browser import BrowserManager
 from mcp_server.schemas import CodexSummary
@@ -293,6 +294,8 @@ async def zhihu_archive_get_answer(
     include_markdown: bool = False,
     include_images: bool = True,
     headless: bool = False,
+    takeover_on_blocked: bool = False,
+    takeover_timeout_sec: int = 180,
 ) -> dict:
     """抓取单个知乎正文和元信息。支持回答与专栏。"""
     if not is_valid_zhihu_url(url):
@@ -314,6 +317,35 @@ async def zhihu_archive_get_answer(
             include_images=include_images,
         )
         if _answer_is_blocked(result):
+            if takeover_on_blocked:
+                await takeover_verify_target(url=url, timeout_sec=takeover_timeout_sec)
+                async with BrowserManager(headless=False) as browser2:
+                    result = await get_answer_bundle(
+                        browser2.page,
+                        url,
+                        include_markdown=include_markdown,
+                        include_images=include_images,
+                    )
+            if _answer_is_blocked(result):
+                return {
+                    "ok": False,
+                    **result,
+                    "status": "blocked",
+                    "message": "知乎返回了安全验证或拦截页，当前自动抓取已停止",
+                    "codex_summary": CodexSummary(
+                        tool="zhihu_archive_get_answer",
+                        status="blocked",
+                        headline="目标页触发了知乎安全验证",
+                        needs_user_action=True,
+                        next_action="先在普通浏览器里完成验证，再重新调用本工具",
+                        warnings=[result.get("block_reason", "zhihu_access_blocked")],
+                    ).to_dict(),
+                    "warnings": ["目标页已触发安全验证，已快速返回，未继续等待超时"],
+                    "errors": [
+                        f"block_reason={result.get('block_reason', '')}",
+                        f"page_url={result.get('page_url', '')}",
+                    ],
+                }
             return {
                 "ok": False,
                 **result,
@@ -353,6 +385,8 @@ async def zhihu_archive_get_comments(
     include_markdown: bool = False,
     include_data: bool = False,
     headless: bool = False,
+    takeover_on_blocked: bool = False,
+    takeover_timeout_sec: int = 180,
 ) -> dict:
     """抓取知乎评论。支持回答与专栏。"""
     if not is_valid_zhihu_url(url):
@@ -378,6 +412,34 @@ async def zhihu_archive_get_comments(
         result.pop("latest_objects", None)
         api_error = result.get("api_error")
         if isinstance(api_error, dict) and api_error.get("code") in {40362, 40352, 10003}:
+            if takeover_on_blocked:
+                await takeover_verify_target(url=url, timeout_sec=takeover_timeout_sec)
+                async with BrowserManager(headless=False) as browser2:
+                    result = await get_comment_bundle(
+                        browser2,
+                        url,
+                        order=order,
+                        include_markdown=include_markdown,
+                        include_data=include_data,
+                    )
+                    result.pop("default_objects", None)
+                    result.pop("latest_objects", None)
+                api_error = result.get("api_error")
+                if not (isinstance(api_error, dict) and api_error.get("code") in {40362, 40352, 10003}):
+                    return {
+                        "ok": True,
+                        **result,
+                        "codex_summary": CodexSummary(
+                            tool="zhihu_archive_get_comments",
+                            status="completed",
+                            headline="知乎评论抓取完成",
+                            needs_user_action=False,
+                            next_action="如需落盘导出可继续调用 zhihu_archive_run",
+                            warnings=[],
+                        ).to_dict(),
+                        "warnings": [],
+                        "errors": [],
+                    }
             return {
                 "ok": False,
                 "status": "blocked",

@@ -16,6 +16,62 @@ from services.answer_service import get_answer_bundle
 from services.archive_service import _answer_is_blocked
 
 
+async def _check_target_accessible(
+    browser: BrowserManager,
+    *,
+    url: str,
+) -> dict:
+    """
+    更稳的“可访问”判定：
+    - 必须离开 /account/unhuman / signin / login 等拦截 URL
+    - 必须出现正文容器且正文长度 > 0
+    - 额外用一次 fetch_answer 侧的 bundle 判定（同一 context）
+    """
+    await browser.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    await asyncio.sleep(1)
+
+    snap = await browser.page.evaluate(
+        r"""() => {
+            const url = location.href || '';
+            const bodyText = (document.body?.innerText || '').slice(0, 4000);
+            const contentEl = document.querySelector('.RichContent-inner')
+                || document.querySelector('.Post-RichText')
+                || document.querySelector('article .RichText.ztext')
+                || document.querySelector('article .RichText');
+            const contentLen = contentEl ? (contentEl.innerText || '').trim().length : 0;
+            const verificationText = /安全验证|验证码|请完成验证|验证后继续|异常访问|验证你不是机器人|请先登录后查看/.test(bodyText);
+            const loginButton = Array.from(document.querySelectorAll('button'))
+                .some((btn) => (btn.innerText || '').includes('登录'));
+            return { url, contentLen, verificationText, loginButton };
+        }"""
+    )
+    normalized = (snap.get("url") or "").lower()
+    blocked_by_url = any(keyword in normalized for keyword in ("/account/unhuman", "signin", "login"))
+    content_len = int(snap.get("contentLen") or 0)
+
+    if blocked_by_url:
+        return {"ok": True, "accessible": False, "reason": "blocked_by_url", "snap": snap}
+    if content_len <= 0:
+        # 有时正文没渲染出来，但 API 已可用；再用 bundle 判定一次
+        answer_bundle = await get_answer_bundle(
+            browser.page,
+            url,
+            include_markdown=False,
+            include_images=False,
+        )
+        blocked = _answer_is_blocked(answer_bundle)
+        return {
+            "ok": True,
+            "accessible": not blocked,
+            "reason": "bundle_probe",
+            "snap": snap,
+            "block_reason": answer_bundle.get("block_reason", ""),
+            "page_url": answer_bundle.get("page_url", ""),
+        }
+
+    return {"ok": True, "accessible": True, "reason": "content_visible", "snap": snap}
+
+
 async def takeover_verify_target(
     *,
     url: str,
@@ -44,35 +100,15 @@ async def takeover_verify_target(
                     "last": last,
                 }
 
-            # 轻量检测：不做滚动，只检查 URL 与页面提示文字/正文容器是否存在
-            last = await browser.page.evaluate(
-                r"""() => {
-                    const url = location.href || '';
-                    const bodyText = (document.body?.innerText || '').slice(0, 4000);
-                    const contentEl = document.querySelector('.RichContent-inner')
-                        || document.querySelector('.Post-RichText')
-                        || document.querySelector('article .RichText.ztext')
-                        || document.querySelector('article .RichText');
-                    const contentLen = contentEl ? (contentEl.innerText || '').trim().length : 0;
-                    const verificationText = /安全验证|验证码|请完成验证|验证后继续|异常访问|验证你不是机器人|请先登录后查看/.test(bodyText);
-                    const loginButton = Array.from(document.querySelectorAll('button'))
-                        .some((btn) => (btn.innerText || '').includes('登录'));
-                    return { url, contentLen, verificationText, loginButton };
-                }"""
-            )
-
-            normalized = (last.get("url") or "").lower()
-            blocked_by_url = any(keyword in normalized for keyword in ("/account/unhuman", "signin", "login"))
-            looks_like_gate = blocked_by_url or (
-                bool(last.get("verificationText")) and int(last.get("contentLen") or 0) == 0
-            )
-
-            if not looks_like_gate:
+            check = await _check_target_accessible(browser, url=url)
+            last = check.get("snap")
+            if check.get("accessible"):
                 return {
                     "ok": True,
                     "status": "verified",
-                    "message": "检测到目标页已恢复可访问（或已可见正文）",
+                    "message": "检测到目标页已恢复可访问（正文可见或探测已通过）",
                     "last": last,
+                    "reason": check.get("reason", ""),
                 }
 
             await asyncio.sleep(2)

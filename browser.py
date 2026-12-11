@@ -8,6 +8,7 @@
 
 import asyncio
 import random
+import os
 from typing import Optional
 from pathlib import Path
 
@@ -16,7 +17,20 @@ from playwright.async_api import async_playwright, Page, BrowserContext, Playwri
 from console import console_print
 
 
-DATA_DIR = Path(__file__).parent / ".browser_data"
+def _resolve_data_dir() -> Path:
+    """
+    Playwright 持久化用户数据目录（登录态/验证态落盘处）。
+
+    - 默认放在项目目录下的 `.browser_data/`
+    - 也可通过环境变量 `ZHIHU_ARCHIVE_DATA_DIR` 指定（支持 ~）
+    """
+    env = (os.environ.get("ZHIHU_ARCHIVE_DATA_DIR") or "").strip()
+    if env:
+        return Path(env).expanduser().resolve()
+    return (Path(__file__).parent / ".browser_data").resolve()
+
+
+DATA_DIR = _resolve_data_dir()
 
 
 class BrowserManager:
@@ -69,6 +83,66 @@ class BrowserManager:
     async def _rate_limit(self):
         wait = self.delay + random.uniform(0, self.jitter)
         await asyncio.sleep(wait)
+
+    async def get_sanitized_storage_state(
+        self,
+        *,
+        domain_like: str | None = "zhihu.com",
+        include_origins: bool = False,
+        max_cookies: int = 200,
+        max_origin_keys: int = 200,
+    ) -> dict:
+        """
+        导出一个“安全的会话快照”，用于判断登录态/验证态是否已落盘。
+
+        注意：只返回 cookie 名称/域名等元信息，不返回 cookie 值或 localStorage 值。
+        """
+        if not self._context:
+            return {"ok": False, "message": "Browser context not ready"}
+
+        state = await self._context.storage_state()
+        cookies = state.get("cookies") or []
+        if domain_like:
+            cookies = [c for c in cookies if domain_like in (c.get("domain") or "")]
+
+        def _cookie_slim(c: dict) -> dict:
+            return {
+                "name": c.get("name", ""),
+                "domain": c.get("domain", ""),
+                "path": c.get("path", ""),
+                "expires": c.get("expires", None),
+                "httpOnly": bool(c.get("httpOnly", False)),
+                "secure": bool(c.get("secure", False)),
+                "sameSite": c.get("sameSite", ""),
+            }
+
+        cookie_slim = [_cookie_slim(c) for c in cookies[: max(0, int(max_cookies))]]
+
+        origins_payload = None
+        if include_origins:
+            origins = state.get("origins") or []
+            slim_origins = []
+            for origin in origins:
+                o = origin.get("origin", "")
+                ls = origin.get("localStorage") or []
+                keys = [i.get("name", "") for i in ls if isinstance(i, dict)]
+                slim_origins.append(
+                    {
+                        "origin": o,
+                        "localStorage_keys": keys[: max(0, int(max_origin_keys))],
+                        "localStorage_count": len(keys),
+                    }
+                )
+            origins_payload = slim_origins
+
+        return {
+            "ok": True,
+            "user_data_dir": str(DATA_DIR),
+            "cookie_domain_filter": domain_like,
+            "cookie_count": len(cookies),
+            "cookies": cookie_slim,
+            "origins": origins_payload,
+        }
 
     async def fetch_api(self, url: str, retry: int = 0) -> dict:
         """API 请求（带限速和风控检测）"""
